@@ -23,6 +23,13 @@ DART_URL = "https://opendart.fss.or.kr/api"
 DART_VIEWER = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo="
 
 REGIONS = {"전국": 500001, "서울": 500007}  # 부동산원 지가지수 지역 코드
+# 시점수정에서 고를 수 있는 지역. 2010년 자료가 확인되는 시·도 위주로 담았다.
+ADJUST_REGIONS = {
+    "서울": 500007, "경기": 500015, "인천": 500010, "대구": 500009, "광주": 500011,
+    "대전": 500012, "울산": 500013, "강원": 500016, "충북": 500017, "충남": 500018,
+    "전북": 500019, "전남": 500020, "경북": 500021, "경남": 500022, "제주": 500023,
+    "전국": 500001,
+}
 DISTRICTS = {
     "종로구": "11110", "중구": "11140", "용산구": "11170", "성동구": "11200",
     "광진구": "11215", "동대문구": "11230", "중랑구": "11260", "성북구": "11290",
@@ -81,12 +88,32 @@ def month_before(today, months):
 @st.cache_data(ttl=CACHE, show_spinner="한국부동산원 지가지수를 불러오는 중…")
 def land_price_index(region, key):
     today = date.today()
-    months = 24 if key else 6  # 발표 시차 때문에 sample 5건을 넘지 않게 6개월을 요청한다.
+    months = 24 if key else 5  # sample 키는 5건만 주므로 최신 월이 잘리지 않게 좁게 요청한다.
     rows = stat_rows(REB_URL, "A_2024_00901", "MM", key, CLS_ID=REGIONS[region],
                      START_WRTTIME=month_before(today, months), END_WRTTIME=month_before(today, 0))
     rows = [r for r in rows if r["ITM_NM"] == "지수"]
     return pd.DataFrame({"월": [r["WRTTIME_DESC"] for r in rows],
                          "지가지수": [float(r["DTA_VAL"]) for r in rows]})
+
+
+@st.cache_data(ttl=CACHE, show_spinner="기준시점과 최근 지가지수를 비교하는 중…")
+def index_pair(region_id, base_month, key):
+    """기준월 지수와 가장 최근 발표월 지수를 돌려준다."""
+    def values(**period):
+        rows = stat_rows(REB_URL, "A_2024_00901", "MM", key, CLS_ID=region_id, **period)
+        return [(r["WRTTIME_IDTFR_ID"], float(r["DTA_VAL"])) for r in rows if r["ITM_NM"] == "지수"]
+
+    today = date.today()
+    base = values(WRTTIME_IDTFR_ID=base_month)
+    recent = values(START_WRTTIME=month_before(today, 4), END_WRTTIME=month_before(today, 0))
+    if not base or not recent:
+        raise ApiError("해당 시점의 지가지수가 없습니다.")
+    return base[0][1], max(recent)
+
+
+def adjust_price(price, base_index, current_index):
+    """시점수정: 기준시점 가격 × (현재 지수 ÷ 기준시점 지수)."""
+    return price * current_index / base_index
 
 
 @st.cache_data(ttl=CACHE, show_spinner="주택금융공사 주택구입부담지수를 불러오는 중…")
@@ -265,6 +292,37 @@ def dart_tab():
                          format_func=lambda i: f"{matches[i][0]} ({matches[i][2] or '비상장'})")
     st.dataframe(dart_filings(matches[index][1], key), hide_index=True,
                  column_config={"원문": st.column_config.LinkColumn(display_text="열기")})
+
+
+def render_time_adjustment(asking_price_eok):
+    """과거 토지가격을 지가지수로 현재 시점에 맞춰 매도희망가와 비교한다."""
+    with st.expander("🕰️ 지가지수 시점수정 (한국부동산원 Open API)", expanded=True):
+        st.caption("과거 거래가격이나 감정가에 지가변동을 반영해 현재 가격을 추정합니다.")
+        today = date.today()
+        a, b, c, d = st.columns(4)
+        region = a.selectbox("지역", list(ADJUST_REGIONS), key="adjust_region")
+        year = b.selectbox("기준연도", list(range(today.year - 1, 2009, -1)), index=4,
+                           key="adjust_year")
+        month = c.selectbox("기준월", list(range(1, 13)), key="adjust_month")
+        price = d.number_input("기준시점 토지가격 (억원)", 0.0, value=80.0, step=1.0,
+                               key="adjust_price", help="기본값은 예시입니다.")
+        try:
+            base_index, (latest, current_index) = index_pair(
+                ADJUST_REGIONS[region], f"{year}{month:02d}", secret("REB_API_KEY"))
+        except ApiError as error:
+            st.warning(str(error))
+            return
+        except (KeyError, IndexError, TypeError, ValueError):
+            st.warning("응답 형식이 예상과 달라 표시하지 못했습니다.")
+            return
+        adjusted = adjust_price(price, base_index, current_index)
+        x, y, z = st.columns(3)
+        x.metric("지가변동률", f"{current_index / base_index - 1:+.2%}")
+        y.metric("시점수정 토지가격", f"{adjusted:,.1f}억원")
+        z.metric("매도희망가 - 시점수정가", f"{asking_price_eok - adjusted:+,.1f}억원")
+        st.caption(f"{year}년 {month}월 지수 {base_index:.2f} → {latest[:4]}년 {int(latest[4:])}월 "
+                   f"지수 {current_index:.2f}. 시·도 평균 지수만 반영한 참고값이며, "
+                   "개별 토지의 위치·형상·용도 차이는 반영하지 않습니다.")
 
 
 def render_public_data(asset_type):

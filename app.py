@@ -8,7 +8,7 @@ import math
 import streamlit as st
 from advanced import render_development, render_income
 from ecos import render_rates
-from openapi import render_public_data
+from openapi import render_public_data, render_time_adjustment
 import pandas as pd
 import plotly.graph_objects as go
 
@@ -1628,6 +1628,9 @@ if asset_type == "토지":
     # --------------------------------------------------------
     # Tabs
     # --------------------------------------------------------
+
+    render_time_adjustment(land_price_eok)
+
 
     tab1, tab2, tab3, tab4 = st.tabs(
         [
