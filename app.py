@@ -7,6 +7,7 @@ import math
 
 import streamlit as st
 from advanced import render_development, render_income
+from ecos import render_rates
 import pandas as pd
 import plotly.graph_objects as go
 
@@ -1004,6 +1005,9 @@ if st.sidebar.button(
 
     st.session_state.clear()
     st.rerun()
+
+
+render_rates(asset_type)
 
 
 # ============================================================
